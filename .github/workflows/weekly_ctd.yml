@@ -1,0 +1,37 @@
+name: Weekly Cook-to-Demand & MAPE Pipeline
+
+on:
+  schedule:
+    # Setiap hari Senin pukul 02:00 WIB (Minggu pukul 19:00 UTC)
+    - cron: '0 19 * * 0'
+  # Memungkinkan kamu klik "Run workflow" secara manual kapan saja untuk tes
+  workflow_dispatch:
+
+jobs:
+  run-ctd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
+
+      - name: 1. Sync Master Recipe CTD
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          RUNCHISE_API_KEY: ${{ secrets.RUNCHISE_API_KEY }}
+        run: python sync_master_recipe.py
+
+      - name: 2. Run CTD Recipe Explosion & Rolling 4W MAPE
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          RUNCHISE_API_KEY: ${{ secrets.RUNCHISE_API_KEY }}
+        run: python run_ctd_pipeline.py
