@@ -2,6 +2,7 @@
 # COOK-TO-DEMAND (CTD) ALL-IN-ONE PIPELINE (GITHUB ACTIONS EDITION)
 # Single Spreadsheet Architecture: 02_CSY_DB_COOK_DEMAND
 # Spreadsheet ID: 1S-OrWS_LmlNuE2K_THTmHwR51ITUfra0ViAATNdju18
+# Fitur: Rolling 4-Week WAPE (Total Selisih / Total Aktual)
 # ==============================================================================
 
 import os
@@ -240,7 +241,7 @@ def fetch_single_outlet_day(loc, date_str, live_counter, counter_lock):
     return loc["name"], date_str, transactions
 
 # ==============================================================================
-# 5. EVALUASI AKURASI UPM (ROLLING 4 WEEKS) -> TAB 'CTD_MAPE_UPM' (KOLOM A:M)
+# 5. EVALUASI AKURASI UPM (ROLLING 4W WAPE TOTAL) -> TAB 'CTD_MAPE_UPM' (A:U)
 # ==============================================================================
 def _aggregate_upm_from_ctd_rows(rows):
     unique_hourly_sales = {}
@@ -293,7 +294,7 @@ def _aggregate_upm_from_ctd_rows(rows):
 
 
 def evaluate_and_save_mape_upm(sh_main, current_output_rows):
-    print(f"📊 [4.5/5] Mengevaluasi akurasi UPM (Rolling 4 Minggu) -> '{MAPE_SHEET_NAME}'...")
+    print(f"📊 [4.5/5] Mengevaluasi akurasi UPM (Rolling 4W WAPE Total) -> '{MAPE_SHEET_NAME}'...")
 
     if not current_output_rows:
         return
@@ -326,7 +327,6 @@ def evaluate_and_save_mape_upm(sh_main, current_output_rows):
     curr_upm_map = _aggregate_upm_from_ctd_rows(current_output_rows)
 
     ape_results = {}
-    new_items_skipped_count = 0
 
     for item_key, curr_info in curr_upm_map.items():
         upm_ini = curr_info["upm"]
@@ -337,13 +337,18 @@ def evaluate_and_save_mape_upm(sh_main, current_output_rows):
         upm_lalu = prev_info["upm"] if prev_info else 0.0
 
         if upm_lalu <= 0:
-            ape_val = ""
-            new_items_skipped_count += 1
+            ape_val  = ""
+            err_abs  = ""
+            upm_base = ""
         else:
-            ape_val = round(abs((upm_ini - upm_lalu) / upm_ini) * 100, 2)
+            err_abs  = round(abs(upm_ini - upm_lalu), 4)
+            upm_base = round(upm_ini, 4)
+            ape_val  = round((err_abs / upm_base) * 100, 2)
 
         ape_results[item_key] = {
             "ape": ape_val,
+            "err_abs": err_abs,
+            "upm_base": upm_base,
             "outlet": curr_info["outlet"],
             "nama_item": curr_info["nama_item"],
             "satuan": curr_info["satuan"],
@@ -352,15 +357,17 @@ def evaluate_and_save_mape_upm(sh_main, current_output_rows):
     try:
         ws_mape = sh_main.worksheet(MAPE_SHEET_NAME)
     except gspread.WorksheetNotFound:
-        ws_mape = sh_main.add_worksheet(title=MAPE_SHEET_NAME, rows=2000, cols=20)
+        ws_mape = sh_main.add_worksheet(title=MAPE_SHEET_NAME, rows=2000, cols=26)
 
-    existing_am = gspread_with_retry(ws_mape.get, "A1:M" + str(max(ws_mape.row_count, 2)))
+    existing_au = gspread_with_retry(ws_mape.get, "A1:U" + str(max(ws_mape.row_count, 2)))
     now_wib_str = datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S")
 
     headers_mape = [
         "LAST_UPDATED", "LATEST_PERIOD", "ID_OUTLET", "OUTLET", "TIPE_HARI",
-        "ID_ITEM", "NAMA_ITEM", "SATUAN", "AVG_MAPE_4W",
-        "CTD_MAPE_UPM_1", "CTD_MAPE_UPM_2", "CTD_MAPE_UPM_3", "CTD_MAPE_UPM_4"
+        "ID_ITEM", "NAMA_ITEM", "SATUAN", "WAPE_4W",
+        "CTD_MAPE_UPM_1", "CTD_MAPE_UPM_2", "CTD_MAPE_UPM_3", "CTD_MAPE_UPM_4",
+        "ERR_1", "ERR_2", "ERR_3", "ERR_4",
+        "UPM_1", "UPM_2", "UPM_3", "UPM_4"
     ]
 
     def _parse_optional_float(val):
@@ -372,12 +379,23 @@ def evaluate_and_save_mape_upm(sh_main, current_output_rows):
         except ValueError:
             return ""
 
+    def _calc_wape_4w(errs, upms):
+        pairs = [
+            (e, u) for e, u in zip(errs, upms)
+            if isinstance(e, (int, float)) and isinstance(u, (int, float)) and u > 0
+        ]
+        if not pairs:
+            return ""
+        tot_err = sum(p[0] for p in pairs)
+        tot_upm = sum(p[1] for p in pairs)
+        return round((tot_err / tot_upm) * 100, 2) if tot_upm > 0 else ""
+
     updated_rows = []
     seen_existing_keys = set()
 
-    if len(existing_am) > 1:
-        for row in existing_am[1:]:
-            padded = (row + [""] * 13)[:13]
+    if len(existing_au) > 1:
+        for row in existing_au[1:]:
+            padded = (row + [""] * 21)[:21]
             if not any(str(c).strip() != "" for c in padded):
                 continue
 
@@ -394,6 +412,16 @@ def evaluate_and_save_mape_upm(sh_main, current_output_rows):
             m3_old = _parse_optional_float(padded[11])
             m4_old = _parse_optional_float(padded[12])
 
+            e1_old = _parse_optional_float(padded[13])
+            e2_old = _parse_optional_float(padded[14])
+            e3_old = _parse_optional_float(padded[15])
+            e4_old = _parse_optional_float(padded[16])
+
+            u1_old = _parse_optional_float(padded[17])
+            u2_old = _parse_optional_float(padded[18])
+            u3_old = _parse_optional_float(padded[19])
+            u4_old = _parse_optional_float(padded[20])
+
             item_key = (id_outlet, tipe_hari, id_item)
             seen_existing_keys.add(item_key)
 
@@ -403,46 +431,56 @@ def evaluate_and_save_mape_upm(sh_main, current_output_rows):
                 nama_item = res_curr["nama_item"] or nama_item
                 satuan    = res_curr["satuan"] or satuan
                 ape_baru  = res_curr["ape"]
+                err_baru  = res_curr["err_abs"]
+                upm_baru  = res_curr["upm_base"]
             else:
-                ape_baru = ""
+                ape_baru, err_baru, upm_baru = "", "", ""
 
             if row_latest_period == curr_period_str:
                 m1, m2, m3, m4 = ape_baru, m2_old, m3_old, m4_old
+                e1, e2, e3, e4 = err_baru, e2_old, e3_old, e4_old
+                u1, u2, u3, u4 = upm_baru, u2_old, u3_old, u4_old
             else:
                 m1, m2, m3, m4 = ape_baru, m1_old, m2_old, m3_old
+                e1, e2, e3, e4 = err_baru, e1_old, e2_old, e3_old
+                u1, u2, u3, u4 = upm_baru, u1_old, u2_old, u3_old
 
-            valid_scores = [v for v in (m1, m2, m3, m4) if isinstance(v, (int, float))]
-            avg_4w = round(sum(valid_scores) / len(valid_scores), 2) if valid_scores else ""
+            wape_4w = _calc_wape_4w((e1, e2, e3, e4), (u1, u2, u3, u4))
 
             updated_rows.append([
                 now_wib_str, curr_period_str, id_outlet, outlet, tipe_hari,
-                id_item, nama_item, satuan, avg_4w, m1, m2, m3, m4
+                id_item, nama_item, satuan, wape_4w,
+                m1, m2, m3, m4,
+                e1, e2, e3, e4,
+                u1, u2, u3, u4
             ])
 
-    new_rows_added = 0
     for item_key in sorted(ape_results.keys()):
         if item_key in seen_existing_keys:
             continue
         id_outlet, tipe_hari, id_item = item_key
         res_curr = ape_results[item_key]
         ape_baru = res_curr["ape"]
-        avg_4w = ape_baru if isinstance(ape_baru, (int, float)) else ""
+        err_baru = res_curr["err_abs"]
+        upm_baru = res_curr["upm_base"]
+        wape_4w  = ape_baru if isinstance(ape_baru, (int, float)) else ""
 
         updated_rows.append([
             now_wib_str, curr_period_str, id_outlet, res_curr["outlet"], tipe_hari,
-            id_item, res_curr["nama_item"], res_curr["satuan"], avg_4w,
-            ape_baru, "", "", ""
+            id_item, res_curr["nama_item"], res_curr["satuan"], wape_4w,
+            ape_baru, "", "", "",
+            err_baru, "", "", "",
+            upm_baru, "", "", ""
         ])
-        new_rows_added += 1
 
     if ws_mape.row_count >= 2:
-        gspread_with_retry(ws_mape.batch_clear, [f"A2:M{ws_mape.row_count}"])
+        gspread_with_retry(ws_mape.batch_clear, [f"A2:U{ws_mape.row_count}"])
 
     total_needed = len(updated_rows) + 1
     if total_needed > ws_mape.row_count:
         gspread_with_retry(ws_mape.add_rows, total_needed - ws_mape.row_count)
 
-    gspread_with_retry(ws_mape.update, range_name="A1:M1", values=[headers_mape], value_input_option="USER_ENTERED")
+    gspread_with_retry(ws_mape.update, range_name="A1:U1", values=[headers_mape], value_input_option="USER_ENTERED")
 
     if updated_rows:
         total_chunks = (len(updated_rows) + WRITE_CHUNK_SIZE - 1) // WRITE_CHUNK_SIZE
@@ -451,13 +489,13 @@ def evaluate_and_save_mape_upm(sh_main, current_output_rows):
             end_i   = min(start_i + WRITE_CHUNK_SIZE, len(updated_rows))
             gspread_with_retry(
                 ws_mape.update,
-                range_name=f"A{start_i + 2}:M{end_i + 1}",
+                range_name=f"A{start_i + 2}:U{end_i + 1}",
                 values=updated_rows[start_i:end_i],
                 value_input_option="USER_ENTERED"
             )
             time.sleep(0.8)
 
-    print(f"   └─ ✅ Evaluasi MAPE tersimpan ke '{MAPE_SHEET_NAME}' ({prev_period_str} vs {curr_period_str}).\n")
+    print(f"   └─ ✅ Evaluasi WAPE 4W tersimpan ke '{MAPE_SHEET_NAME}' ({prev_period_str} vs {curr_period_str}).\n")
 
 # ==============================================================================
 # 6. MAIN PIPELINE EXECUTION
